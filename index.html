@@ -214,6 +214,7 @@ function toolsView(t) {
 const SCHEMA = '{"name":"","city":"城市英文名","currency":"ISO代碼","lang":"當地語言代碼","stay":"","days":[{"date":"YYYY-MM-DD","title":"","stops":[{"time":"HH:MM~HH:MM","name":"中文名","q":"當地語言店名或地址","note":"交通方式、公休日、預約需求"}]}]}';
 function form(key, fields, build) {
   const vals = load(key, {});
+  if (vals.like) { vals.other ||= vals.like; delete vals.like; save(key, vals) } // 舊版單一「偏好」欄併到「其他」
   const out = h('textarea', { readOnly: true, placeholder: '提示詞會出現在這裡' });
   return card(...fields.flatMap(([k, label, type = 'text']) => [h('label', { textContent: label }),
       h('input', { type, value: vals[k] || '', oninput: e => { vals[k] = e.target.value; save(key, vals) } })]),
@@ -228,8 +229,9 @@ function aiView() {
   const hotel = load('f:hotel', {});
   return [
     h('h2', { textContent: '1. 請 AI 排行程' }),
-    form('f:plan', [['place','地點'],['from','開始日期','date'],['to','結束日期','date'],['want','一定要去的點'],['like','偏好（美食、步調、預算、人數、交通）']],
-      v => `請上網查證後規劃旅程。地點：${v('place')}；日期：${v('from')} 到 ${v('to')}；必去：${v('want')}；偏好：${v('like')}。
+    form('f:plan', [['place','地點'],['from','開始日期','date'],['to','結束日期','date'],['want','一定要去的點'],['food','美食'],['pace','步調'],['budget','預算'],['people','人數'],['transport','交通'],['other','其他'],['dislike','討厭的東西（要避開）']],
+      v => `請上網查證後規劃旅程。地點：${v('place')}；日期：${v('from')} 到 ${v('to')}；必去：${v('want')}；美食偏好：${v('food')}；步調：${v('pace')}；預算：${v('budget')}；人數：${v('people')}；交通：${v('transport')}；其他：${v('other')}。
+務必避開：${v('dislike')}。
 請推薦景點與美食，按地理位置安排順路路線，檢查當地連假、公休日、是否需預約、交通班次與天災警訊。查不到的寫「未確認」，不要猜。
 最後只用一個 JSON 區塊輸出，格式：${SCHEMA}`),
     h('h2', { textContent: '2. 匯入行程' }), card(paste, btn('匯入', () => importText(paste.value), 'primary'), h('label', { textContent: '或選 JSON 檔' }), file),
