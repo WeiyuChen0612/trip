@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>出遊手帳</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<meta name="theme-color" content="#1f6f78">
+<style>
+:root{--bg:#f5f4f0;--card:#fff;--fg:#1d2326;--sub:#667;--ac:#1f6f78;--line:#ddd}
+@media(prefers-color-scheme:dark){:root{--bg:#14181a;--card:#1f2528;--fg:#e8eaea;--sub:#9aa;--ac:#59b5bf;--line:#333}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:12px 12px 90px}
+h1{font-size:20px;margin:4px 0}h2{font-size:17px;margin:18px 0 6px}
+.card{background:var(--card);border-radius:12px;padding:12px;margin:8px 0}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.sub{color:var(--sub);font-size:14px;white-space:pre-wrap}
+button,.btn,select,input,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+.btn{text-decoration:none;display:inline-block}
+.on,.primary{background:var(--ac);border-color:var(--ac);color:#fff}
+input,textarea{width:100%}input[type=checkbox]{width:20px;height:20px}
+input[type=time]{width:auto}textarea{min-height:110px}
+label{display:block;margin:6px 0 2px;font-size:14px;color:var(--sub)}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;border:0;border-radius:0;padding:14px 0}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<nav id="nav"></nav>
+<script>
+'use strict';
+const $app = document.getElementById('app'), $nav = document.getElementById('nav');
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch { alert('儲存失敗：瀏覽器不允許或空間不足') } };
+
+const PACK = ['護照','機票／訂房確認','信用卡＋現金','手機＋充電線','行動電源（隨身，不可托運）','eSIM／網卡','轉接頭','常備藥','換洗衣物','盥洗用品','雨具','好走的鞋'];
+const PHRASES = [
+  ['請問…在哪裡？','すみません、…はどこですか？','sumimasen, … wa doko desu ka'],
+  ['請給我這個','これをください','kore o kudasai'],
+  ['多少錢？','いくらですか？','ikura desu ka'],
+  ['可以刷卡嗎？','カードは使えますか？','kādo wa tsukaemasu ka'],
+  ['我對…過敏','…アレルギーがあります','… arerugī ga arimasu'],
+  ['這班車會到…嗎？','これは…に行きますか？','kore wa … ni ikimasu ka'],
+  ['請幫幫我','助けてください','tasukete kudasai'],
+];
+
+let trips = load('trips', []), cur = load('cur', null), tab = 'plan', dayIdx = 0;
+let editing = false, shared = null, mode = load('mode', 'transit');
+
+const trip = () => shared || trips.find(t => t.id === cur) || trips[0];
+const persist = () => { if (!shared) { save('trips', trips); save('cur', cur) } };
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+// 所有外部資料都走 textContent，分享連結無法注入 HTML
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) k.startsWith('on') ? el[k] = v : (k in el ? el[k] = v : el.setAttribute(k, v));
+  el.append(...kids.flat().filter(x => x != null && x !== false));
+  return el;
+}
+const btn = (text, onclick, cls = '') => h('button', { textContent: text, onclick, className: cls });
+const link = (text, href) => h('a', { textContent: text, href, target: '_blank', rel: 'noopener', className: 'btn' });
+const card = (...k) => h('div', { className: 'card' }, ...k);
+const row = (...k) => h('div', { className: 'row' }, ...k);
+const sub = t => h('div', { className: 'sub', textContent: t });
+
+const enc = encodeURIComponent;
+const navUrl = q => `https://www.google.com/maps/dir/?api=1&destination=${enc(q)}&travelmode=${mode}`;
+const searchUrl = q => `https://www.google.com/maps/search/?api=1&query=${enc(q)}`;
+
+function normalize(o) {
+  const s = v => typeof v === 'string' ? v : '';
+  if (!o || !Array.isArray(o.days) || !o.days.length) throw new Error('缺少 days');
+  return {
+    id: s(o.id) || uid(), name: s(o.name) || '未命名旅程', city: s(o.city),
+    currency: /^[A-Z]{3}$/.test(o.currency) ? o.currency : 'JPY', lang: s(o.lang) || 'ja', stay: s(o.stay),
+    days: o.days.map((d, i) => ({ date: s(d.date), title: s(d.title) || `Day ${i + 1}`,
+      stops: (Array.isArray(d.stops) ? d.stops : []).map(p => ({ time: s(p.time), name: s(p.name), q: s(p.q), note: s(p.note) })) })),
+    checklist: Array.isArray(o.checklist) ? o.checklist.map(s).filter(Boolean) : [...PACK],
+  };
+}
+function addTrip(o) {
+  const t = normalize(o);
+  trips = [...trips.filter(x => x.id !== t.id), t];
+  cur = t.id; shared = null; dayIdx = 0; tab = 'plan';
+  history.replaceState(null, '', location.pathname);
+  persist(); render();
+}
+function importText(text) {
+  try { addTrip(JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))) }
+  catch (e) { alert('匯入失敗：' + e.message) }
+}
+
+// ---- 分享：行程壓縮後放在 # 後面，不會送到伺服器 ----
+const pipe = async (bytes, T) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new T('deflate-raw'))).arrayBuffer());
+async function share() {
+  const z = await pipe(new TextEncoder().encode(JSON.stringify(trip())), CompressionStream);
+  const b64 = btoa(String.fromCharCode(...z)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const url = `${location.origin}${location.pathname}#t=${b64}`;
+  try {
+    if (navigator.share) await navigator.share({ title: trip().name, url });
+    else { await navigator.clipboard.writeText(url); alert('已複製唯讀連結') }
+  } catch (e) { if (e.name !== 'AbortError') prompt('複製這個連結', url) }
+}
+async function openShared() {
+  const m = location.hash.match(/^#t=(.+)$/);
+  if (!m) return;
+  try {
+    const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
+    const raw = await pipe(Uint8Array.from(bin, c => c.charCodeAt(0)), DecompressionStream);
+    shared = normalize(JSON.parse(new TextDecoder().decode(raw)));
+    editing = false;
+  } catch { alert('分享連結壞掉或被截斷了') }
+}
+
+// ---- 行程 ----
+function planView(t) {
+  dayIdx = Math.min(dayIdx, t.days.length - 1);
+  const d = t.days[dayIdx];
+  const changed = () => { persist(); render() };
+  const out = [
+    row(...t.days.map((x, i) => btn(`D${i + 1} ${x.date.slice(5)}`, () => { dayIdx = i; render() }, i === dayIdx ? 'on' : ''))),
+    h('h2', { textContent: d.title }),
+    row(...[['transit','大眾運輸'],['walking','步行'],['driving','開車']].map(([v, l]) =>
+      btn(l, () => { mode = v; save('mode', v); render() }, mode === v ? 'on' : ''))),
+  ];
+  d.stops.forEach((p, i) => {
+    if (editing) {
+      const field = (k, ph, type = 'text') => h('input', { type, value: p[k], placeholder: ph, onchange: e => { p[k] = e.target.value; persist() } });
+      const move = n => { const j = i + n; if (j < 0 || j >= d.stops.length) return; [d.stops[i], d.stops[j]] = [d.stops[j], d.stops[i]]; changed() };
+      const delay = n => { d.stops.slice(i).forEach(s => {
+        s.time = s.time.replace(/(\d\d):(\d\d)/g, (_, a, b) => {
+          const m = ((+a * 60 + +b + n) % 1440 + 1440) % 1440;
+          return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+        }) }); changed() };
+      out.push(card(field('time', '時間 09:00~10:00'), field('name', '地點／活動'), field('q', '地圖搜尋字（空白就用地點名）'), field('note', '備註'),
+        row(btn('↑', () => move(-1)), btn('↓', () => move(1)), btn('此後 +15分', () => delay(15)), btn('此後 −15分', () => delay(-15)),
+          btn('刪除', () => { if (confirm(`刪除「${p.name}」？`)) { d.stops.splice(i, 1); changed() } }))));
+    } else {
+      const q = p.q || p.name;
+      out.push(card(sub(p.time), h('b', { textContent: p.name }), p.note && sub(p.note),
+        row(link('導航', navUrl(q)), link('附近美食', searchUrl(`${q} 附近 美食`)), link('附近景點', searchUrl(`${q} 附近 景點`)))));
+    }
+  });
+  if (!shared) out.push(row(
+    btn(editing ? '完成編輯' : '編輯', () => { editing = !editing; render() }, 'primary'),
+    editing && btn('＋新增地點', () => { d.stops.push({ time: '', name: '新地點', q: '', note: '' }); changed() }),
+    btn('分享唯讀連結', share)));
+  return out;
+}
+
+// ---- 清單：勾選狀態各裝置獨立 ----
+function packView(t) {
+  const key = 'chk:' + t.id, done = load(key, {});
+  const input = h('input', { placeholder: '新增項目' });
+  return [h('h2', { textContent: `打包清單 ${t.checklist.filter(x => done[x]).length}/${t.checklist.length}` }),
+    card(...t.checklist.map((item, i) => row(
+      h('input', { type: 'checkbox', checked: !!done[item], onchange: e => { done[item] = e.target.checked; save(key, done); render() } }),
+      h('span', { textContent: item, style: 'flex:1' }),
+      !shared && btn('×', () => { t.checklist.splice(i, 1); persist(); render() })))),
+    !shared && card(input, btn('新增', () => { const v = input.value.trim(); if (v && !t.checklist.includes(v)) { t.checklist.push(v); persist(); render() } }))];
+}
+
+// ---- 工具 ----
+async function cached(key, url) {
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(r.status);
+    const v = { at: new Date().toLocaleString(), data: await r.json() };
+    save(key, v); return v;
+  } catch { return load(key, null) }
+}
+async function weather(t, box) {
+  if (!t.city) return box.textContent = '這個旅程沒設定城市';
+  const g = await cached('geo:' + t.city, `https://geocoding-api.open-meteo.com/v1/search?count=1&name=${enc(t.city)}`);
+  const p = g?.data.results?.[0];
+  if (!p) return box.textContent = '查不到城市（離線或名稱錯誤，請用英文）';
+  const w = await cached('wx:' + t.city, `https://api.open-meteo.com/v1/forecast?latitude=${p.latitude}&longitude=${p.longitude}&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=16`);
+  if (!w) return box.textContent = '抓不到天氣';
+  const d = w.data.daily;
+  const lines = d.time.map((day, i) => ({ day, text: `${day.slice(5)}  ${d.temperature_2m_min[i]}~${d.temperature_2m_max[i]}°C  降雨 ${d.precipitation_probability_max[i] ?? '-'}%` }));
+  const hit = lines.filter(l => t.days.some(x => x.date === l.day));
+  box.textContent = (hit.length ? '' : '旅程還超出 16 天預報範圍，先顯示近期：\n') +
+    (hit.length ? hit : lines.slice(0, 5)).map(l => l.text).join('\n') + `\n更新：${w.at}（Open-Meteo）`;
+}
+async function money(t, box, amount) {
+  const r = await cached('fx:' + t.currency, `https://open.er-api.com/v6/latest/${t.currency}`);
+  const rate = r?.data.rates?.TWD;
+  box.textContent = rate ? `${amount} ${t.currency} ≈ NT$ ${(amount * rate).toFixed(0)}\n更新：${r.at}` : '抓不到匯率';
+}
+function toolsView(t) {
+  const wx = sub('讀取中…'), fx = sub(''), loc = sub('');
+  const amt = h('input', { type: 'number', inputMode: 'decimal', value: 1000, oninput: () => money(t, fx, +amt.value) });
+  const say = h('input', { placeholder: '輸入中文，用 Google 翻譯' });
+  weather(t, wx); money(t, fx, 1000);
+  return [
+    h('h2', { textContent: '天氣' }), card(wx),
+    h('h2', { textContent: `匯率 ${t.currency} → TWD` }), card(amt, fx, h('div', { className: 'sub' }, link('Rates By Exchange Rate API', 'https://www.exchangerate-api.com'))),
+    h('h2', { textContent: '翻譯' }), card(say, btn('翻譯', () => window.open(`https://translate.google.com/?sl=zh-TW&tl=${enc(t.lang)}&op=translate&text=${enc(say.value)}`, '_blank'))),
+    t.lang === 'ja' && card(...PHRASES.map(([zh, ja, ro]) => h('div', { style: 'margin-bottom:8px' }, sub(zh), h('div', { textContent: ja }), sub(ro)))),
+    h('h2', { textContent: '定位／緊急' }),
+    card(row(btn('我的位置', () => navigator.geolocation.getCurrentPosition(
+        p => { const q = `${p.coords.latitude},${p.coords.longitude}`; loc.replaceChildren(q, ' ', link('開地圖', searchUrl(q))) },
+        () => loc.textContent = '定位失敗或未授權')),
+      t.stay && link('導航回住宿', navUrl(t.stay))), loc,
+      t.lang === 'ja' && sub('日本：警察 110／救護・火警 119\n建議安裝官方推薦的災害警報 App「Safety tips」')),
+  ];
+}
+
+// ---- AI 規劃／找飯店：產生提示詞，貼到任一個能上網的 AI ----
+const SCHEMA = '{"name":"","city":"城市英文名","currency":"ISO代碼","lang":"當地語言代碼","stay":"","days":[{"date":"YYYY-MM-DD","title":"","stops":[{"time":"HH:MM~HH:MM","name":"中文名","q":"當地語言店名或地址","note":"交通方式、公休日、預約需求"}]}]}';
+function form(key, fields, build) {
+  const vals = load(key, {});
+  const out = h('textarea', { readOnly: true, placeholder: '提示詞會出現在這裡' });
+  return card(...fields.flatMap(([k, label, type = 'text']) => [h('label', { textContent: label }),
+      h('input', { type, value: vals[k] || '', oninput: e => { vals[k] = e.target.value; save(key, vals) } })]),
+    btn('產生並複製提示詞', async () => {
+      out.value = build(k => vals[k] || '未指定');
+      try { await navigator.clipboard.writeText(out.value) } catch { out.select() }
+    }, 'primary'), out);
+}
+function aiView() {
+  const paste = h('textarea', { placeholder: '把 AI 回覆整段貼進來' });
+  const file = h('input', { type: 'file', accept: '.json,application/json', onchange: async e => importText(await e.target.files[0].text()) });
+  const hotel = load('f:hotel', {});
+  return [
+    h('h2', { textContent: '1. 請 AI 排行程' }),
+    form('f:plan', [['place','地點'],['from','開始日期','date'],['to','結束日期','date'],['want','一定要去的點'],['like','偏好（美食、步調、預算、人數、交通）']],
+      v => `請上網查證後規劃旅程。地點：${v('place')}；日期：${v('from')} 到 ${v('to')}；必去：${v('want')}；偏好：${v('like')}。
+請推薦景點與美食，按地理位置安排順路路線，檢查當地連假、公休日、是否需預約、交通班次與天災警訊。查不到的寫「未確認」，不要猜。
+最後只用一個 JSON 區塊輸出，格式：${SCHEMA}`),
+    h('h2', { textContent: '2. 匯入行程' }), card(paste, btn('匯入', () => importText(paste.value), 'primary'), h('label', { textContent: '或選 JSON 檔' }), file),
+    h('h2', { textContent: '找飯店' }),
+    form('f:hotel', [['place','地點'],['from','入住','date'],['to','退房','date'],['budget','總預算（含稅）'],['room','房型／人數／條件']],
+      v => `請上網搜尋飯店。地點：${v('place')}；入住 ${v('from')}，退房 ${v('to')}；總預算：${v('budget')}；條件：${v('room')}。
+列出最符合的 3 間，用表格比較：含稅含服務費總價（標幣別）、是否可免費取消、取消期限（含時區）、房型、到車站步行時間、訂房頁連結、查價時間。
+只採用實際打開頁面看到的價格；看不到的寫「未確認」。不要代我下訂。`),
+    card(link('開 Google 飯店搜尋', `https://www.google.com/travel/search?q=${enc((hotel.place || '') + ' hotel')}`)),
+  ];
+}
+
+function render() {
+  const t = trip();
+  if (!t) tab = 'ai';
+  const head = [];
+  if (shared) head.push(card('正在看分享的行程（唯讀） ', btn('存到這支手機', () => addTrip(shared), 'primary')));
+  else if (t) head.push(row(
+    h('select', { onchange: e => { cur = e.target.value; dayIdx = 0; persist(); render() } }, ...trips.map(x => h('option', { value: x.id, textContent: x.name, selected: x.id === t.id }))),
+    btn('匯出', () => { const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(t, null, 2)], { type: 'application/json' })), download: 'trip.json' }); a.click() }),
+    btn('刪除', () => { if (confirm(`刪除整個「${t.name}」？`)) { trips = trips.filter(x => x.id !== t.id); cur = trips[0]?.id ?? null; persist(); render() } })));
+  else head.push(h('h1', { textContent: '出遊手帳' }), sub('先匯入行程，或用下面的表單請 AI 排一個。'));
+  const view = { plan: planView, pack: packView, tools: toolsView, ai: aiView }[tab](t);
+  $app.replaceChildren(...[...head, ...view].filter(Boolean));
+  $nav.replaceChildren(...[['plan','行程'],['pack','清單'],['tools','工具'],['ai','新旅程']].map(([k, l]) =>
+    btn(l, () => { if (t || k === 'ai') { tab = k; render(); scrollTo(0, 0) } }, tab === k ? 'on' : '')));
+}
+
+window.onhashchange = () => openShared().then(render);
+openShared().then(render);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
